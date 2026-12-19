@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="QQ 超级表情 Logo" width="160">
+</p>
+
 # AstrBot QQ 超级表情
 
 `astrbot_plugin_super_face` 让 AstrBot 通过 OneBot v11 发送 **QQ 超级表情**（大号动态系统表情，super 格式）。
