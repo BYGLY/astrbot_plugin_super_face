@@ -1,9 +1,9 @@
 {
   "emotion_enabled": {
-    "description": "启用 LLM 情绪超级表情",
+    "description": "启用 LLM 情绪表情",
     "type": "bool",
     "default": true,
-    "hint": "开启后每次 LLM 请求都会附加一次简短提示，让模型在回复末尾输出 [情绪:关键词] 标记（不额外调用工具）；最终回复发送前会移除标记，并按概率发送匹配的超级表情。"
+    "hint": "开启后在回复末尾附加情绪标记。"
   },
   "emotion_trigger_probability": {
     "description": "情绪表情触发概率（%）",
@@ -14,7 +14,36 @@
       "max": 100,
       "step": 5
     },
-    "hint": "最终回复发送后，实际发送匹配超级表情的概率；0 为不发送，100 为必定发送。"
+    "hint": "0 不发送，100 必发。"
+  },
+  "face_replace_rules": {
+    "description": "表情替换",
+    "type": "template_list",
+    "default": [
+      {
+        "__template_key": "face_replace_rule",
+        "from": "开心",
+        "to": "318"
+      }
+    ],
+    "hint": "源 → 目标，可填编号或关键词；按顺序执行。",
+    "templates": {
+      "face_replace_rule": {
+        "name": "替换规则",
+        "items": {
+          "from": {
+            "description": "源表情",
+            "type": "string",
+            "default": ""
+          },
+          "to": {
+            "description": "目标表情",
+            "type": "string",
+            "default": ""
+          }
+        }
+      }
+    }
   },
   "enabled": {
     "description": "启用 QQ 超级表情命令",
@@ -25,7 +54,7 @@
     "description": "仅管理员可用",
     "type": "bool",
     "default": false,
-    "hint": "开启后仅 AstrBot 管理员可使用 /超表。"
+    "hint": "仅 AstrBot 管理员可用。"
   },
   "cooldown_seconds": {
     "description": "发送冷却（秒）",
@@ -36,6 +65,6 @@
       "max": 60,
       "step": 1
     },
-    "hint": "同一用户两次手动发送的最短间隔；0 为不限制。"
+    "hint": "手动发送间隔；0 不限制。"
   }
 }

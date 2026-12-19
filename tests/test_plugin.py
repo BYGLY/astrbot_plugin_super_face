@@ -173,6 +173,7 @@ def make_plugin(**overrides):
         "enabled": True,
         "admin_only": False,
         "cooldown_seconds": 0,
+        "face_replace_rules": [],
     }
     config.update(overrides)
     return mod.SuperFacePlugin(None, config)
@@ -553,3 +554,90 @@ class TestEmotionSuperFace(unittest.TestCase):
         event.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
         asyncio.run(plugin.after_message_sent(event))  # 不应抛出异常
         self.assertEqual(event.sent, [])
+
+
+class TestFaceReplacements(unittest.TestCase):
+    RULE = [{"from": "开心", "to": "318"}]
+
+    def test_command_keyword_replaced(self):
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        results = run_cmd(plugin, FakeEvent(), "开心")
+        self.assertEqual(chain_ids(results), [318])
+
+    def test_command_id_replaced(self):
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        results = run_cmd(plugin, FakeEvent(), "412")
+        self.assertEqual(chain_ids(results), [318])
+
+    def test_target_not_replaced_by_default(self):
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        self.assertEqual(chain_ids(run_cmd(plugin, FakeEvent(), "318")), [318])
+        self.assertEqual(chain_ids(run_cmd(plugin, FakeEvent(), "崇拜")), [318])
+
+    def test_source_id_to_target_keyword(self):
+        plugin = make_plugin(face_replace_rules=[{"from": "412", "to": "比心"}])
+        self.assertEqual(chain_ids(run_cmd(plugin, FakeEvent(), "开心")), [319])
+        self.assertEqual(chain_ids(run_cmd(plugin, FakeEvent(), "412")), [319])
+
+    def test_rule_chain_in_order(self):
+        plugin = make_plugin(
+            face_replace_rules=[
+                {"from": "开心", "to": "318"},
+                {"from": "318", "to": "319"},
+            ]
+        )
+        results = run_cmd(plugin, FakeEvent(), "开心")
+        self.assertEqual(chain_ids(results), [319])
+
+    def test_invalid_rules_ignored(self):
+        plugin = make_plugin(
+            face_replace_rules=[
+                {"from": "不存在", "to": "318"},
+                {"from": "开心", "to": "不存在"},
+                {"from": "", "to": "318"},
+            ]
+        )
+        results = run_cmd(plugin, FakeEvent(), "开心")
+        self.assertEqual(chain_ids(results), [412])
+
+    def test_search_and_list_keep_original_catalog(self):
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        search = run_cmd(plugin, FakeEvent(), "搜索 开心")
+        self.assertEqual(chain_ids(search), [])
+        self.assertIn("412  开心", "\n".join(plain_texts(search)))
+        listing = run_cmd(plugin, FakeEvent(), "列表 5")
+        self.assertIn("412  开心", "\n".join(plain_texts(listing)))
+
+    def test_random_result_is_replaced(self):
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        with mock.patch.object(
+            mod.random, "choice", return_value={"id": 412, "name": "开心"}
+        ):
+            results = run_cmd(plugin, FakeEvent(), "随机")
+        self.assertEqual(chain_ids(results), [318])
+
+    def test_emotion_marker_is_replaced(self):
+        event = FakeEvent()
+        plain = mod.Plain("好开心呀。[情绪:开心]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        plugin = make_plugin(
+            face_replace_rules=self.RULE, emotion_trigger_probability=100
+        )
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertEqual(plain.text, "好开心呀。")
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 318)
+        asyncio.run(plugin.after_message_sent(event))
+        self.assertEqual(event.sent[0].chain[0].id, 318)
+
+    def test_emotion_tool_is_replaced(self):
+        event = FakeEvent()
+        plugin = make_plugin(face_replace_rules=self.RULE)
+        result = asyncio.run(plugin.send_super_face(event, "开心"))
+        self.assertIn("318", result)
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 318)
+
+    def test_synonym_source_rule(self):
+        plugin = make_plugin(face_replace_rules=[{"from": "高兴", "to": "318"}])
+        results = run_cmd(plugin, FakeEvent(), "开心")
+        # 源“高兴”匹配到 412 开心，因此 412 会被替换
+        self.assertEqual(chain_ids(results), [318])

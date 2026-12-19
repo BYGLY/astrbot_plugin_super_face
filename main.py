@@ -38,6 +38,7 @@ except Exception:  # pragma: no cover - 仅用于没有 AstrBot 的独立测试
 
 try:  # AstrBot 以包形式加载插件
     from .catalog import (
+        apply_face_replacements,
         find_by_name,
         load_bundled_catalog,
         match_emotion,
@@ -50,6 +51,7 @@ try:  # AstrBot 以包形式加载插件
     )
 except ImportError:  # 方便直接作为脚本/测试模块加载
     from catalog import (
+        apply_face_replacements,
         find_by_name,
         load_bundled_catalog,
         match_emotion,
@@ -61,7 +63,7 @@ except ImportError:  # 方便直接作为脚本/测试模块加载
         search_faces,
     )
 
-PLUGIN_VERSION = "1.1.1"
+PLUGIN_VERSION = "1.1.2"
 
 # 情绪标记：模型在最终回复末尾输出 [情绪:开心]，插件在发送前移除并匹配表情。
 # 不使用工具调用来做每轮自动情绪，避免 AstrBot 工具循环/流式输出造成两次回复。
@@ -200,6 +202,26 @@ class SuperFacePlugin(Star):
     def _emotion_probability(self) -> int:
         return max(0, min(100, self._cfg_int("emotion_trigger_probability", 50)))
 
+    def _replace_rules(self) -> list[dict[str, Any]]:
+        value = self._cfg("face_replace_rules", [])
+        if not isinstance(value, list):
+            return []
+        return [rule for rule in value if isinstance(rule, dict)]
+
+    def _apply_replacements(
+        self, catalog: list[dict[str, Any]], face: dict[str, Any]
+    ) -> dict[str, Any]:
+        replaced = apply_face_replacements(catalog, face, self._replace_rules())
+        if replaced["id"] != face["id"]:
+            logger.debug(
+                "[super_face] 表情替换: %s %s -> %s %s",
+                face["id"],
+                face.get("name", ""),
+                replaced["id"],
+                replaced.get("name", ""),
+            )
+        return replaced
+
     def _log_prepare_to_send(
         self, event: AstrMessageEvent, chain: MessageChain
     ) -> None:
@@ -312,6 +334,7 @@ class SuperFacePlugin(Star):
             else:
                 candidates = catalog
             face = random.choice(candidates)
+            face = self._apply_replacements(catalog, face)
             async for result in self._send_face(event, face):
                 yield result
             return
@@ -329,6 +352,7 @@ class SuperFacePlugin(Star):
                     "可用 /超表 搜索 <关键词> 或 /超表 列表 查看。"
                 )
                 return
+            face = self._apply_replacements(catalog, face)
             async for result in self._send_face(event, face):
                 yield result
             return
@@ -336,7 +360,8 @@ class SuperFacePlugin(Star):
         # lookup：精确名称/别名 → 多个候选 → 相关搜索
         matches = find_by_name(catalog, arg)
         if len(matches) == 1:
-            async for result in self._send_face(event, matches[0]):
+            face = self._apply_replacements(catalog, matches[0])
+            async for result in self._send_face(event, face):
                 yield result
             return
         if len(matches) > 1:
@@ -406,6 +431,7 @@ class SuperFacePlugin(Star):
                 "例如 开心、比心、庆祝、打call、超级赞、流泪、生气、惊吓、"
                 "害羞、崇拜、贴贴、敲敲、晚安、emo、无语。"
             )
+        face = self._apply_replacements(catalog, face)
         try:
             event.set_extra("_super_face_emotion_face", face)
         except Exception as exc:  # noqa: BLE001
@@ -473,6 +499,7 @@ class SuperFacePlugin(Star):
                     "[super_face] 情绪标记未匹配到超级表情: %s", keyword
                 )
                 return
+            face = self._apply_replacements(catalog, face)
             event.set_extra("_super_face_emotion_face", face)
             logger.debug(
                 "[super_face] 回复情绪标记: %s -> %s %s",

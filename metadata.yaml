@@ -1,9 +1,10 @@
 name: astrbot_plugin_super_face
 display_name: QQ 超级表情
-short_desc: 通过 OneBot 发送 QQ 超级表情（SnowLuma 已验证）；支持编号/名称/搜索/列表/随机，以及 LLM 回复情绪标记/工具自动匹配发送（可调概率）。
+short_desc: 通过 OneBot 发送 QQ 超级表情（SnowLuma 已验证）；支持编号/名称/搜索/列表/随机、表情强制替换，以及 LLM 情绪标记/工具自动匹配发送（可调概率）。
 desc: |
   通过 OneBot v11 的 face 消息段发送 QQ 超级表情（超级动态表情格式）。
   支持按系统表情编号或名称发送、搜索、分页列表与随机发送；
+  可将指定表情强制替换为另一个表情（可填编号或关键词）；
   每次 LLM 回复末尾可输出最符合当下情绪的关键词标记 [情绪:关键词]，
   插件在发送前移除标记，匹配超级表情并在回复后按配置概率发送；
   同时保留 send_super_face 工具供显式调用。
@@ -11,7 +12,7 @@ desc: |
   SnowLuma 协议端会自动查询表情目录并按 super 格式发送，也可从 SnowLuma
   的 fetch_sys_faces 刷新目录；不可用时使用内置目录。
 author: BYGLY
-version: 1.1.1
+version: 1.1.2
 repo: https://github.com/BYGLY/astrbot_plugin_super_face
 astrbot_version: ">=4.30.0,<5"
 category: utility

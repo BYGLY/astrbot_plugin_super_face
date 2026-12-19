@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from catalog import (  # noqa: E402
+    apply_face_replacements,
     find_by_name,
     load_bundled_catalog,
     match_emotion,
@@ -67,6 +68,46 @@ class TestBundledCatalog(unittest.TestCase):
         self.assertEqual(match_emotion(self.faces, "311")["id"], 311)
         self.assertIsNone(match_emotion(self.faces, "完全不存在的情绪"))
         self.assertIsNone(match_emotion(self.faces, ""))
+
+    def test_apply_face_replacements(self):
+        happy = match_emotion(self.faces, "开心")
+        self.assertEqual(happy["id"], 412)
+
+        for source in ("开心", "412", "高兴"):
+            with self.subTest(source=source):
+                out = apply_face_replacements(
+                    self.faces, happy, [{"from": source, "to": "318"}]
+                )
+                self.assertEqual(out["id"], 318)
+                out = apply_face_replacements(
+                    self.faces, happy, [{"from": source, "to": "崇拜"}]
+                )
+                self.assertEqual(out["id"], 318)
+
+        out = apply_face_replacements(
+            self.faces, happy, [{"from": "412", "to": "比心"}]
+        )
+        self.assertEqual(out["id"], 319)
+
+        # 按顺序链式替换
+        out = apply_face_replacements(
+            self.faces,
+            happy,
+            [{"from": "开心", "to": "318"}, {"from": "318", "to": "319"}],
+        )
+        self.assertEqual(out["id"], 319)
+
+        # 未知源/目标/空规则不改变当前表情
+        for rules in (
+            [],
+            [{"from": "不存在", "to": "318"}],
+            [{"from": "开心", "to": "不存在"}],
+            [{"from": "", "to": "318"}],
+            [{"from": "开心", "to": ""}],
+            ["bad"],
+        ):
+            out = apply_face_replacements(self.faces, happy, rules)
+            self.assertEqual(out["id"], 412)
 
     def test_find_by_name(self):
         self.assertEqual([f["id"] for f in find_by_name(self.faces, "打call")], [311])

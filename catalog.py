@@ -308,6 +308,37 @@ def match_emotion(
     return None
 
 
+def apply_face_replacements(
+    faces: list[dict[str, Any]],
+    face: dict[str, Any],
+    rules: Any,
+) -> dict[str, Any]:
+    """按顺序应用表情替换规则；源/目标均可填编号或关键词。
+
+    每条规则只检查当前表情：源命中则替换为目标，然后继续检查下一条规则
+    （因此可链式替换，但每条规则只执行一次，不存在死循环）。
+    源或目标无法解析时跳过该规则。
+    """
+    current = face
+    if not isinstance(rules, list):
+        return current
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        source_value = rule.get("from", rule.get("source", ""))
+        target_value = rule.get("to", rule.get("target", ""))
+        if not str(source_value or "").strip() or not str(target_value or "").strip():
+            continue
+        source_face = match_emotion(faces, source_value)
+        if source_face is None or source_face["id"] != current["id"]:
+            continue
+        target_face = match_emotion(faces, target_value)
+        if target_face is None:
+            continue
+        current = target_face
+    return current
+
+
 def parse_page(value: Any, total_pages: int) -> int:
     try:
         page = int(str(value or "1").strip())
