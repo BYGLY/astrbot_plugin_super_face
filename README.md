@@ -4,7 +4,7 @@
 
 # AstrBot QQ 超级表情
 
-`astrbot_plugin_super_face` 让 AstrBot 通过 OneBot v11 发送 **QQ 超级表情**（大号动态系统表情，super 格式）。
+`astrbot_plugin_super_face` 让 AstrBot 通过 OneBot v11 发送 **QQ 超级表情**（支持命令、LLM调用）。
 
 > 当前版本：1.1.3
 >
