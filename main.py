@@ -63,7 +63,7 @@ except ImportError:  # 方便直接作为脚本/测试模块加载
         search_faces,
     )
 
-PLUGIN_VERSION = "1.1.3"
+PLUGIN_VERSION = "1.1.4"
 
 # 情绪标记：模型在最终回复末尾输出 [情绪:开心]，插件在发送前移除并匹配表情。
 # 不使用工具调用来做每轮自动情绪，避免 AstrBot 工具循环/流式输出造成两次回复。
