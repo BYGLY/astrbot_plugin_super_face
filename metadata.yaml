@@ -2,15 +2,7 @@ name: astrbot_plugin_super_face
 display_name: QQ 超级表情
 short_desc: 通过 OneBot 发送 QQ 超级表情，支持命令、LLM 情绪匹配与表情替换。
 desc: |
-  通过 OneBot v11 发送 QQ 超级表情（SnowLuma 已验证）。
-
-  支持：
-  - 手动命令：/超表 <编号或名称>、搜索、列表、随机；
-  - LLM 情绪：回复末尾输出 [情绪:关键词]，自动匹配并按概率发送；
-  - 表情替换：仅 LLM 生效，可填写编号或关键词；
-  - 同时保留 send_super_face LLM 工具。
-
-  不访问外部网络，仅支持 OneBot / aiocqhttp。
+  支持命令、LLM发送 QQ 超级表情，支持情绪匹配与表情替换。
 author: BYGLY
 version: 1.1.4
 repo: https://github.com/BYGLY/astrbot_plugin_super_face
