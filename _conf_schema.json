@@ -1,0 +1,24 @@
+{
+  "enabled": {
+    "description": "启用 QQ 超级表情命令",
+    "type": "bool",
+    "default": true
+  },
+  "admin_only": {
+    "description": "仅管理员可用",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后仅 AstrBot 管理员可使用 /超表。"
+  },
+  "cooldown_seconds": {
+    "description": "发送冷却（秒）",
+    "type": "int",
+    "default": 3,
+    "slider": {
+      "min": 0,
+      "max": 60,
+      "step": 1
+    },
+    "hint": "同一用户两次发送的最短间隔；0 为不限制。"
+  }
+}

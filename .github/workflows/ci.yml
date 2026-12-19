@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install validation dependencies
+        run: python -m pip install --disable-pip-version-check pyyaml
+      - name: Compile
+        run: python -m compileall -q main.py catalog.py tests
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate metadata, schema and bundled catalog
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import yaml
+
+          root = Path(".")
+          meta = yaml.safe_load((root / "metadata.yaml").read_text(encoding="utf-8"))
+          schema = json.loads((root / "_conf_schema.json").read_text(encoding="utf-8"))
+          catalog = json.loads((root / "super_faces.json").read_text(encoding="utf-8"))
+          assert meta["name"] == "astrbot_plugin_super_face"
+          assert meta["version"] == "1.0.0"
+          assert meta["repo"] == "https://github.com/BYGLY/astrbot_plugin_super_face"
+          assert "aiocqhttp" in meta["support_platforms"]
+          assert (root / "logo.png").is_file()
+          assert schema["enabled"]["default"] is True
+          assert schema["admin_only"]["default"] is False
+          assert schema["cooldown_seconds"]["default"] == 3
+          faces = catalog["faces"]
+          ids = {int(face["id"]) for face in faces}
+          assert len(faces) == 146
+          assert {5, 311, 319}.issubset(ids)
+          print("metadata, schema and catalog OK")
+          PY
