@@ -24,6 +24,15 @@ def _install_astrbot_stubs():
         def __repr__(self):
             return f"Face(id={self.id!r})"
 
+    class Plain:
+        type = "plain"
+
+        def __init__(self, text="", **kwargs):
+            self.text = text
+
+        def __repr__(self):
+            return f"Plain(text={self.text!r})"
+
     class MessageChain:
         def __init__(self, chain=None):
             self.chain = list(chain or [])
@@ -57,10 +66,12 @@ def _install_astrbot_stubs():
         command=decorator_factory,
         llm_tool=decorator_factory,
         on_llm_request=decorator_factory,
+        on_decorating_result=decorator_factory,
         after_message_sent=decorator_factory,
     )
     components = types.ModuleType("astrbot.api.message_components")
     components.Face = Face
+    components.Plain = Plain
     star_mod = types.ModuleType("astrbot.api.star")
     star_mod.Context = type("Context", (), {})
     star_mod.Star = Star
@@ -111,8 +122,12 @@ class FakeEvent:
         self.unified_msg_origin = umo
         self.extras = {}
         self.sent = []
+        self.result = None
         if bot is not None:
             self.bot = bot
+
+    def get_result(self):
+        return self.result
 
     def get_sender_id(self):
         return self.sender_id
@@ -402,6 +417,80 @@ class TestEmotionSuperFace(unittest.TestCase):
             make_plugin().on_llm_request(FakeEvent(platform="telegram"), req)
         )
         self.assertEqual(req.system_prompt, "原有提示。")
+
+    def test_prompt_uses_tag_instead_of_auto_tool_call(self):
+        req = types.SimpleNamespace(system_prompt="原有提示。")
+        asyncio.run(make_plugin().on_llm_request(FakeEvent(), req))
+        self.assertIn("[情绪:关键词]", req.system_prompt)
+        self.assertIn("不要调用 send_super_face 工具", req.system_prompt)
+        self.assertNotIn("调用一次 send_super_face", req.system_prompt)
+
+    def test_reply_tag_stripped_and_queued(self):
+        event = FakeEvent()
+        plain = mod.Plain("主人晚上好喵。[情绪:开心]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        plugin = make_plugin()
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertEqual(plain.text, "主人晚上好喵。")
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 412)
+        self.assertEqual(event.sent, [])
+
+    def test_reply_tag_fullwidth_colon_and_newline(self):
+        event = FakeEvent()
+        plain = mod.Plain("晚安喵\n\n[情绪：晚安]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        asyncio.run(make_plugin().on_decorating_result(event))
+        self.assertEqual(plain.text, "晚安喵")
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 384)
+
+    def test_reply_tag_unknown_and_no_marker(self):
+        event = FakeEvent()
+        plain = mod.Plain("测试完全不存在。[情绪:完全不存在情绪]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        plugin = make_plugin()
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertEqual(plain.text, "测试完全不存在。")
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
+
+        event2 = FakeEvent()
+        plain2 = mod.Plain("普通回复，没有标记。")
+        event2.result = types.SimpleNamespace(chain=[plain2])
+        asyncio.run(plugin.on_decorating_result(event2))
+        self.assertEqual(plain2.text, "普通回复，没有标记。")
+        self.assertIsNone(event2.get_extra("_super_face_emotion_face"))
+
+    def test_reply_tag_processed_once(self):
+        event = FakeEvent()
+        plain = mod.Plain("你好。[情绪:开心]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        plugin = make_plugin()
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 412)
+        event.set_extra("_super_face_emotion_face", None)
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
+        self.assertEqual(plain.text, "你好。")
+
+    def test_reply_tag_then_one_face_after_send(self):
+        event = FakeEvent()
+        plain = mod.Plain("早上好呀。[情绪:太阳]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        plugin = make_plugin(emotion_trigger_probability=100)
+        asyncio.run(plugin.on_decorating_result(event))
+        self.assertEqual(plain.text, "早上好呀。")
+        asyncio.run(plugin.after_message_sent(event))
+        self.assertEqual(len(event.sent), 1)
+        self.assertEqual(event.sent[0].chain[0].id, 74)
+
+    def test_reply_tag_disabled_left_untouched(self):
+        event = FakeEvent()
+        plain = mod.Plain("你好。[情绪:开心]")
+        event.result = types.SimpleNamespace(chain=[plain])
+        asyncio.run(
+            make_plugin(emotion_enabled=False).on_decorating_result(event)
+        )
+        self.assertEqual(plain.text, "你好。[情绪:开心]")
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
 
     def test_after_message_sent_sends_when_probability_100(self):
         event = FakeEvent()

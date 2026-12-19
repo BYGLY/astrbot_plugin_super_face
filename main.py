@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import time
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import Face
+from astrbot.api.message_components import Face, Plain
 from astrbot.api.star import Context, Star
 
 try:  # AstrBot 命令解析器的贪婪参数
@@ -60,13 +61,21 @@ except ImportError:  # 方便直接作为脚本/测试模块加载
         search_faces,
     )
 
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.1.1"
+
+# 情绪标记：模型在最终回复末尾输出 [情绪:开心]，插件在发送前移除并匹配表情。
+# 不使用工具调用来做每轮自动情绪，避免 AstrBot 工具循环/流式输出造成两次回复。
+EMOTION_TAG_RE = re.compile(
+    r"[\[【（(]\s*(?:情绪|心情|表情|super[_\s-]?face)\s*[:：]\s*([^\[\]【】()（）\n]{1,20})\s*[\]】）)]",
+    re.IGNORECASE,
+)
 
 EMOTION_INSTRUCTION = (
-    "\n【超级表情】每次回复的最后，调用一次 send_super_face 工具，"
-    "emotion 填最符合当前回复情绪的一个简短关键词，例如：开心、比心、庆祝、"
+    "\n【超级表情】每次回复的最后，另起一行只输出一个情绪标记，格式严格为 [情绪:关键词]，"
+    "例如 [情绪:开心]。关键词填最符合当前回复情绪的一个简短词，例如：开心、比心、庆祝、"
     "打call、超级赞、流泪、生气、惊吓、害羞、崇拜、贴贴、敲敲、晚安、emo、无语。"
-    "只调用一次；不要向用户提及该工具或关键词；如果回复不适合表达情绪可以不调用。"
+    "系统会自动移除标记并匹配发送超级表情；不要向用户解释标记，不要调用 send_super_face 工具；"
+    "不适合表达情绪时可以不加标记。"
 )
 
 CATALOG_TTL_SECONDS = 6 * 60 * 60
@@ -361,7 +370,7 @@ class SuperFacePlugin(Star):
             if not self._is_onebot_event(event):
                 return
             current = str(getattr(req, "system_prompt", "") or "")
-            if "send_super_face" in current:
+            if "【超级表情】" in current:
                 return
             req.system_prompt = current + EMOTION_INSTRUCTION
         except Exception as exc:  # noqa: BLE001
@@ -371,13 +380,14 @@ class SuperFacePlugin(Star):
 
     @filter.llm_tool(name="send_super_face")
     async def send_super_face(self, event: AstrMessageEvent, emotion: str) -> str:
-        """在每次回复的最后调用一次，输出最符合当前回复情绪的关键词，用于匹配并发送 QQ 超级表情。
+        """直接记录一个指定情绪/编号的 QQ 超级表情（可选工具）。
 
-        插件会在最终回复发送完成后，按配置的概率发送匹配到的超级表情。
-        不要在回复正文里提及本工具、关键词或“已记录”；只在需要表达情绪时调用一次。
+        日常每轮回复的情绪由回复末尾的 [情绪:关键词] 标记自动处理，通常不需要调用本工具。
+        仅当用户明确要求直接发送某个超级表情时，可单独调用一次；不要在同一轮同时输出正文，
+        避免工具循环造成重复回复。插件会在最终回复发送后按配置概率发送匹配的超级表情。
 
         Args:
-            emotion(string): 最符合当前回复情绪的一个简短关键词，例如 开心、比心、庆祝、打call、超级赞、流泪、生气、惊吓、害羞、崇拜、贴贴、敲敲、晚安、emo、无语；也可以直接填超级表情编号。
+            emotion(string): 情绪关键词或超级表情编号，例如 开心、比心、庆祝、打call、超级赞、流泪、生气、惊吓、害羞、崇拜、贴贴、敲敲、晚安、emo、无语，或 311。
         """
         if not self._cfg_bool("emotion_enabled", True):
             return "情绪超级表情功能未开启，无需调用。"
@@ -411,8 +421,69 @@ class SuperFacePlugin(Star):
         )
         return (
             f"已记录情绪“{keyword}”对应的超级表情 {face['id']} {face['name']}；"
-            "它会在最终回复发送后按概率决定是否发送。不要在回复中提及本工具或关键词。"
+            "它会在最终回复发送后按概率决定是否发送。现在请直接输出最终回复，"
+            "不要再次调用工具，也不要在回复中提及本工具或关键词。"
         )
+
+    @filter.on_decorating_result(priority=10)
+    async def on_decorating_result(self, event: AstrMessageEvent) -> None:
+        """在发送前移除 LLM 回复末尾的 [情绪:关键词] 标记并记录匹配结果。
+
+        标记不通过工具调用产生，因此不会触发 AstrBot 的二次 LLM 请求，可避免
+        “先发送流式正文 + 工具返回后再生成一遍”的重复回复。优先级 10 高于
+        输出美化插件（5）与分段插件，确保标记先被清理。
+        """
+        try:
+            if not self._cfg_bool("emotion_enabled", True):
+                return
+            result = event.get_result()
+            if not result or not getattr(result, "chain", None):
+                return
+            if getattr(result, "_super_face_tag_processed", False):
+                return
+            setattr(result, "_super_face_tag_processed", True)
+
+            keyword: str | None = None
+            changed = False
+            new_chain = []
+            for component in result.chain:
+                if isinstance(component, Plain):
+                    text = getattr(component, "text", "") or ""
+                    matches = list(EMOTION_TAG_RE.finditer(text))
+                    if matches:
+                        changed = True
+                        if keyword is None:
+                            keyword = matches[0].group(1).strip()
+                        text = EMOTION_TAG_RE.sub("", text)
+                        component.text = text.rstrip()
+                    if not (component.text or "").strip():
+                        continue
+                new_chain.append(component)
+
+            if not changed:
+                return
+            if new_chain:
+                result.chain = new_chain
+            if not keyword:
+                return
+            catalog = await self._get_catalog(event)
+            face = match_emotion(catalog, keyword)
+            if face is None:
+                logger.debug(
+                    "[super_face] 情绪标记未匹配到超级表情: %s", keyword
+                )
+                return
+            event.set_extra("_super_face_emotion_face", face)
+            logger.debug(
+                "[super_face] 回复情绪标记: %s -> %s %s",
+                keyword,
+                face["id"],
+                face["name"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[super_face] 处理回复情绪标记失败: %s", type(exc).__name__
+            )
 
     @filter.after_message_sent()
     async def after_message_sent(self, event: AstrMessageEvent) -> None:
