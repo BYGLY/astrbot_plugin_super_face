@@ -26,7 +26,7 @@ import time
 from typing import Any
 
 from astrbot.api import AstrBotConfig, logger
-from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.message_components import Face
 from astrbot.api.star import Context, Star
 
@@ -39,6 +39,7 @@ try:  # AstrBot 以包形式加载插件
     from .catalog import (
         find_by_name,
         load_bundled_catalog,
+        match_emotion,
         parse_command,
         parse_snowluma_catalog,
         render_help,
@@ -50,6 +51,7 @@ except ImportError:  # 方便直接作为脚本/测试模块加载
     from catalog import (
         find_by_name,
         load_bundled_catalog,
+        match_emotion,
         parse_command,
         parse_snowluma_catalog,
         render_help,
@@ -58,7 +60,14 @@ except ImportError:  # 方便直接作为脚本/测试模块加载
         search_faces,
     )
 
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
+
+EMOTION_INSTRUCTION = (
+    "\n【超级表情】每次回复的最后，调用一次 send_super_face 工具，"
+    "emotion 填最符合当前回复情绪的一个简短关键词，例如：开心、比心、庆祝、"
+    "打call、超级赞、流泪、生气、惊吓、害羞、崇拜、贴贴、敲敲、晚安、emo、无语。"
+    "只调用一次；不要向用户提及该工具或关键词；如果回复不适合表达情绪可以不调用。"
+)
 
 CATALOG_TTL_SECONDS = 6 * 60 * 60
 CATALOG_RETRY_SECONDS = 10 * 60
@@ -178,6 +187,36 @@ class SuperFacePlugin(Star):
         if len(self._cooldowns) > 2048:
             self._cooldowns.clear()
         self._cooldowns[self._cooldown_key(event)] = time.monotonic()
+
+    def _emotion_probability(self) -> int:
+        return max(0, min(100, self._cfg_int("emotion_trigger_probability", 50)))
+
+    def _log_prepare_to_send(
+        self, event: AstrMessageEvent, chain: MessageChain
+    ) -> None:
+        """主动发送情绪表情时补打与 AstrBot 相同格式的发送日志。"""
+        outline = ""
+        try:
+            outline_fn = getattr(event, "_outline_chain", None)
+            if callable(outline_fn):
+                outline = outline_fn(chain.chain)
+            else:
+                outline = "".join(
+                    getattr(component, "text", "") or "[表情]"
+                    for component in chain.chain
+                )
+        except Exception:  # noqa: BLE001
+            outline = "[表情]"
+        try:
+            sender_name = event.get_sender_name()
+            sender_id = event.get_sender_id()
+        except Exception:  # noqa: BLE001
+            sender_name = ""
+            sender_id = ""
+        logger.info(
+            f"Prepare to send - {sender_name}/{sender_id}: {outline}",
+            extra={"category": "user_chat"},
+        )
 
     # --------------------------------------------------------------------- send
     async def _send_face(self, event: AstrMessageEvent, face: dict[str, Any]):
@@ -309,3 +348,126 @@ class SuperFacePlugin(Star):
             f"没有找到“{arg}”对应的超级表情。\n"
             "可用 /超表 列表 或 /超表 搜索 <关键词>。"
         )
+
+    # ------------------------------------------------------- LLM 情绪超级表情
+    @filter.on_llm_request()
+    async def on_llm_request(self, event: AstrMessageEvent, req: Any) -> None:
+        """在 LLM 请求里注入“每轮回复后输出情绪关键词”的简短提示。"""
+        try:
+            if not self._cfg_bool("emotion_enabled", True):
+                return
+            if self._emotion_probability() <= 0:
+                return
+            if not self._is_onebot_event(event):
+                return
+            current = str(getattr(req, "system_prompt", "") or "")
+            if "send_super_face" in current:
+                return
+            req.system_prompt = current + EMOTION_INSTRUCTION
+        except Exception as exc:  # noqa: BLE001
+            logger.debug(
+                "[super_face] 注入情绪提示词失败: %s", type(exc).__name__
+            )
+
+    @filter.llm_tool(name="send_super_face")
+    async def send_super_face(self, event: AstrMessageEvent, emotion: str) -> str:
+        """在每次回复的最后调用一次，输出最符合当前回复情绪的关键词，用于匹配并发送 QQ 超级表情。
+
+        插件会在最终回复发送完成后，按配置的概率发送匹配到的超级表情。
+        不要在回复正文里提及本工具、关键词或“已记录”；只在需要表达情绪时调用一次。
+
+        Args:
+            emotion(string): 最符合当前回复情绪的一个简短关键词，例如 开心、比心、庆祝、打call、超级赞、流泪、生气、惊吓、害羞、崇拜、贴贴、敲敲、晚安、emo、无语；也可以直接填超级表情编号。
+        """
+        if not self._cfg_bool("emotion_enabled", True):
+            return "情绪超级表情功能未开启，无需调用。"
+        if self._emotion_probability() <= 0:
+            return "情绪超级表情当前触发概率为 0，无需调用。"
+        if not self._is_onebot_event(event):
+            return "当前平台不是 OneBot，无法发送超级表情。"
+        keyword = str(emotion or "").strip()
+        if not keyword:
+            return "emotion 不能为空，请传入一个情绪关键词。"
+        catalog = await self._get_catalog(event)
+        face = match_emotion(catalog, keyword)
+        if face is None:
+            return (
+                f"没有找到与“{keyword}”匹配的超级表情；请换成更常见的情绪词，"
+                "例如 开心、比心、庆祝、打call、超级赞、流泪、生气、惊吓、"
+                "害羞、崇拜、贴贴、敲敲、晚安、emo、无语。"
+            )
+        try:
+            event.set_extra("_super_face_emotion_face", face)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[super_face] 记录情绪表情失败: %s", type(exc).__name__
+            )
+            return "记录情绪表情失败。"
+        logger.debug(
+            "[super_face] LLM 情绪关键词: %s -> %s %s",
+            keyword,
+            face["id"],
+            face["name"],
+        )
+        return (
+            f"已记录情绪“{keyword}”对应的超级表情 {face['id']} {face['name']}；"
+            "它会在最终回复发送后按概率决定是否发送。不要在回复中提及本工具或关键词。"
+        )
+
+    @filter.after_message_sent()
+    async def after_message_sent(self, event: AstrMessageEvent) -> None:
+        """最终回复发送完成后，按配置概率发送 LLM 记录的情绪超级表情。"""
+        try:
+            face = event.get_extra("_super_face_emotion_face")
+            if not face:
+                return
+            event.set_extra("_super_face_emotion_face", None)
+            if not self._cfg_bool("emotion_enabled", True):
+                return
+            if not self._is_onebot_event(event):
+                return
+            probability = self._emotion_probability()
+            if probability <= 0:
+                return
+            if probability < 100 and random.random() * 100 >= probability:
+                logger.debug(
+                    "[super_face] 情绪表情未命中概率（%s%%）: id=%s",
+                    probability,
+                    face.get("id"),
+                )
+                return
+
+            face_id = int(face["id"])
+            chain = MessageChain(chain=[Face(id=face_id)])
+            self._log_prepare_to_send(event, chain)
+            try:
+                send_fn = getattr(event, "send", None)
+                if callable(send_fn):
+                    await send_fn(chain)
+                elif self.context is not None and hasattr(
+                    self.context, "send_message"
+                ):
+                    await self.context.send_message(
+                        event.unified_msg_origin, chain
+                    )
+                else:
+                    logger.warning(
+                        "[super_face] 情绪超级表情发送失败: 无可用发送通道"
+                    )
+                    return
+                logger.info(
+                    "[super_face] 情绪超级表情已发送: id=%s name=%s（概率 %s%%）",
+                    face_id,
+                    face.get("name", ""),
+                    probability,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "[super_face] 发送情绪超级表情失败: id=%s %s",
+                    face_id,
+                    type(exc).__name__,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "[super_face] 情绪表情后处理失败: %s", type(exc).__name__
+            )

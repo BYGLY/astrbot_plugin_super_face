@@ -24,11 +24,15 @@ def _install_astrbot_stubs():
         def __repr__(self):
             return f"Face(id={self.id!r})"
 
+    class MessageChain:
+        def __init__(self, chain=None):
+            self.chain = list(chain or [])
+
     class Star:
         def __init__(self, context=None):
             self.context = context
 
-    def command(*args, **kwargs):
+    def decorator_factory(*args, **kwargs):
         def decorator(func):
             return func
 
@@ -48,7 +52,13 @@ def _install_astrbot_stubs():
     api.logger = logger
     event_mod = types.ModuleType("astrbot.api.event")
     event_mod.AstrMessageEvent = object
-    event_mod.filter = types.SimpleNamespace(command=command)
+    event_mod.MessageChain = MessageChain
+    event_mod.filter = types.SimpleNamespace(
+        command=decorator_factory,
+        llm_tool=decorator_factory,
+        on_llm_request=decorator_factory,
+        after_message_sent=decorator_factory,
+    )
     components = types.ModuleType("astrbot.api.message_components")
     components.Face = Face
     star_mod = types.ModuleType("astrbot.api.star")
@@ -99,11 +109,36 @@ class FakeEvent:
         self.platform = platform
         self.sender_id = sender_id
         self.unified_msg_origin = umo
+        self.extras = {}
+        self.sent = []
         if bot is not None:
             self.bot = bot
 
     def get_sender_id(self):
         return self.sender_id
+
+    def get_sender_name(self):
+        return "测试用户"
+
+    def _outline_chain(self, chain):
+        parts = []
+        for component in chain:
+            if hasattr(component, "id"):
+                parts.append(f"[表情:{component.id}]")
+            else:
+                parts.append(str(component))
+        return "".join(parts)
+
+    def set_extra(self, key, value):
+        self.extras[key] = value
+
+    def get_extra(self, key=None, default=None):
+        if key is None:
+            return self.extras
+        return self.extras.get(key, default)
+
+    async def send(self, chain):
+        self.sent.append(chain)
 
     def is_admin(self):
         return self.admin
@@ -290,3 +325,142 @@ class TestCatalogRefresh(unittest.TestCase):
         bot = FakeBot(payload={"packs": []})
         results = run_cmd(make_plugin(), FakeEvent(bot=bot), "319")
         self.assertEqual(chain_ids(results), [319])
+
+
+class TestEmotionSuperFace(unittest.TestCase):
+    def test_tool_matches_emotion_and_stores_pending(self):
+        event = FakeEvent()
+        plugin = make_plugin()
+        result = asyncio.run(plugin.send_super_face(event, "开心"))
+        self.assertIn("412", result)
+        self.assertEqual(event.get_extra("_super_face_emotion_face")["id"], 412)
+        self.assertEqual(event.sent, [])
+
+    def test_tool_synonyms(self):
+        cases = {
+            "高兴": 412,
+            "伤心": 5,
+            "加油": 311,
+            "谢谢": 319,
+            "惊讶": 325,
+            "生气": 326,
+            "晚安": 384,
+            "超级赞": 364,
+            "非常开心": 412,
+            "311": 311,
+        }
+        for keyword, expected in cases.items():
+            with self.subTest(keyword=keyword):
+                event = FakeEvent()
+                plugin = make_plugin()
+                asyncio.run(plugin.send_super_face(event, keyword))
+                self.assertEqual(
+                    event.get_extra("_super_face_emotion_face")["id"], expected
+                )
+
+    def test_tool_unknown_emotion(self):
+        event = FakeEvent()
+        plugin = make_plugin()
+        result = asyncio.run(plugin.send_super_face(event, "完全不存在情绪"))
+        self.assertIn("没有找到", result)
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
+
+    def test_tool_disabled(self):
+        event = FakeEvent()
+        plugin = make_plugin(emotion_enabled=False)
+        result = asyncio.run(plugin.send_super_face(event, "开心"))
+        self.assertIn("未开启", result)
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
+
+    def test_on_llm_request_injects_prompt(self):
+        req = types.SimpleNamespace(system_prompt="原有提示。")
+        event = FakeEvent()
+        plugin = make_plugin(emotion_trigger_probability=50)
+        asyncio.run(plugin.on_llm_request(event, req))
+        self.assertTrue(req.system_prompt.startswith("原有提示。"))
+        self.assertIn("send_super_face", req.system_prompt)
+        self.assertIn("情绪", req.system_prompt)
+        # 重复触发不重复拼接
+        asyncio.run(plugin.on_llm_request(event, req))
+        self.assertEqual(req.system_prompt.count("send_super_face"), 1)
+
+    def test_on_llm_request_skips_when_disabled_or_zero(self):
+        req = types.SimpleNamespace(system_prompt="原有提示。")
+        asyncio.run(
+            make_plugin(emotion_enabled=False).on_llm_request(FakeEvent(), req)
+        )
+        self.assertEqual(req.system_prompt, "原有提示。")
+        req = types.SimpleNamespace(system_prompt="原有提示。")
+        asyncio.run(
+            make_plugin(emotion_trigger_probability=0).on_llm_request(
+                FakeEvent(), req
+            )
+        )
+        self.assertEqual(req.system_prompt, "原有提示。")
+        req = types.SimpleNamespace(system_prompt="原有提示。")
+        asyncio.run(
+            make_plugin().on_llm_request(FakeEvent(platform="telegram"), req)
+        )
+        self.assertEqual(req.system_prompt, "原有提示。")
+
+    def test_after_message_sent_sends_when_probability_100(self):
+        event = FakeEvent()
+        plugin = make_plugin(emotion_trigger_probability=100)
+        event.set_extra(
+            "_super_face_emotion_face", {"id": 311, "name": "打call"}
+        )
+        asyncio.run(plugin.after_message_sent(event))
+        self.assertEqual(len(event.sent), 1)
+        self.assertEqual(event.sent[0].chain[0].id, 311)
+        self.assertIsNone(event.get_extra("_super_face_emotion_face"))
+
+    def test_after_message_sent_probability_gate(self):
+        plugin = make_plugin(emotion_trigger_probability=50)
+        event = FakeEvent()
+        event.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
+        with mock.patch.object(mod.random, "random", return_value=0.49):
+            asyncio.run(plugin.after_message_sent(event))
+        self.assertEqual(len(event.sent), 1)
+
+        event2 = FakeEvent()
+        event2.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
+        with mock.patch.object(mod.random, "random", return_value=0.51):
+            asyncio.run(plugin.after_message_sent(event2))
+        self.assertEqual(event2.sent, [])
+        self.assertIsNone(event2.get_extra("_super_face_emotion_face"))
+
+    def test_after_message_sent_without_pending(self):
+        event = FakeEvent()
+        asyncio.run(make_plugin(emotion_trigger_probability=100).after_message_sent(event))
+        self.assertEqual(event.sent, [])
+
+    def test_after_message_sent_skips_non_onebot(self):
+        event = FakeEvent(platform="telegram")
+        event.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
+        plugin = make_plugin(emotion_trigger_probability=100)
+        asyncio.run(plugin.after_message_sent(event))
+        self.assertEqual(event.sent, [])
+
+    def test_after_message_sent_logs_prepare_to_send(self):
+        event = FakeEvent()
+        plugin = make_plugin(emotion_trigger_probability=100)
+        event.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
+        with mock.patch.object(mod.logger, "info") as info:
+            asyncio.run(plugin.after_message_sent(event))
+        joined = " ".join(
+            " ".join(str(arg) for arg in call.args) for call in info.call_args_list
+        )
+        self.assertIn("Prepare to send", joined)
+        self.assertIn("[表情:311]", joined)
+        self.assertIn("情绪超级表情已发送", joined)
+
+    def test_after_message_sent_send_failure_is_swallowed(self):
+        class FailingEvent(FakeEvent):
+            async def send(self, chain):
+                raise RuntimeError("send failed")
+
+        event = FailingEvent()
+        plugin = make_plugin(emotion_trigger_probability=100)
+        event.set_extra("_super_face_emotion_face", {"id": 311, "name": "打call"})
+        asyncio.run(plugin.after_message_sent(event))  # 不应抛出异常
+        self.assertEqual(event.sent, [])

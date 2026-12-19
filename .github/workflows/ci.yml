@@ -30,10 +30,12 @@ jobs:
           schema = json.loads((root / "_conf_schema.json").read_text(encoding="utf-8"))
           catalog = json.loads((root / "super_faces.json").read_text(encoding="utf-8"))
           assert meta["name"] == "astrbot_plugin_super_face"
-          assert meta["version"] == "1.0.0"
+          assert meta["version"] == "1.1.0"
           assert meta["repo"] == "https://github.com/BYGLY/astrbot_plugin_super_face"
           assert "aiocqhttp" in meta["support_platforms"]
           assert (root / "logo.png").is_file()
+          assert schema["emotion_enabled"]["default"] is True
+          assert schema["emotion_trigger_probability"]["default"] == 50
           assert schema["enabled"]["default"] is True
           assert schema["admin_only"]["default"] is False
           assert schema["cooldown_seconds"]["default"] == 3

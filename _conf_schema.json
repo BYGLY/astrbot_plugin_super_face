@@ -1,4 +1,21 @@
 {
+  "emotion_enabled": {
+    "description": "启用 LLM 情绪超级表情",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后每次 LLM 请求都会附加一次简短提示，让模型在回复末尾调用 send_super_face 工具输出情绪关键词；最终回复发送后按概率发送匹配的超级表情。"
+  },
+  "emotion_trigger_probability": {
+    "description": "情绪表情触发概率（%）",
+    "type": "int",
+    "default": 50,
+    "slider": {
+      "min": 0,
+      "max": 100,
+      "step": 5
+    },
+    "hint": "最终回复发送后，实际发送匹配超级表情的概率；0 为不发送，100 为必定发送。"
+  },
   "enabled": {
     "description": "启用 QQ 超级表情命令",
     "type": "bool",
@@ -19,6 +36,6 @@
       "max": 60,
       "step": 1
     },
-    "hint": "同一用户两次发送的最短间隔；0 为不限制。"
+    "hint": "同一用户两次手动发送的最短间隔；0 为不限制。"
   }
 }

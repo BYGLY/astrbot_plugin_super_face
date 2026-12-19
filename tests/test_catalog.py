@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from catalog import (  # noqa: E402
     find_by_name,
     load_bundled_catalog,
+    match_emotion,
     parse_command,
     parse_snowluma_catalog,
     render_help,
@@ -53,6 +54,19 @@ class TestBundledCatalog(unittest.TestCase):
         matches, total = search_faces(self.faces, "打", limit=1)
         self.assertEqual(len(matches), 1)
         self.assertGreaterEqual(total, 1)
+
+    def test_match_emotion(self):
+        self.assertEqual(match_emotion(self.faces, "开心")["id"], 412)
+        self.assertEqual(match_emotion(self.faces, "高兴")["id"], 412)
+        self.assertEqual(match_emotion(self.faces, "非常开心")["id"], 412)
+        self.assertEqual(match_emotion(self.faces, "伤心")["id"], 5)
+        self.assertEqual(match_emotion(self.faces, "加油")["id"], 311)
+        self.assertEqual(match_emotion(self.faces, "谢谢")["id"], 319)
+        self.assertEqual(match_emotion(self.faces, "惊讶")["id"], 325)
+        self.assertEqual(match_emotion(self.faces, "睡觉")["id"], 384)
+        self.assertEqual(match_emotion(self.faces, "311")["id"], 311)
+        self.assertIsNone(match_emotion(self.faces, "完全不存在的情绪"))
+        self.assertIsNone(match_emotion(self.faces, ""))
 
     def test_find_by_name(self):
         self.assertEqual([f["id"] for f in find_by_name(self.faces, "打call")], [311])

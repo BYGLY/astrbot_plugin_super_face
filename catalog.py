@@ -16,6 +16,90 @@ SEARCH_LIMIT = 20
 FOOTER_LIST = "发送：/超表 <编号>；搜索：/超表 搜索 <关键词>；随机：/超表 随机"
 FOOTER_SEARCH = "发送：/超表 <编号>"
 
+# LLM 输出的情绪词往往不是表情目录里的精确名称；这里把常见说法映射到
+# 目录里真实存在的超级表情名称。未列出的词会先按名称/别名/编号搜索。
+EMOTION_SYNONYMS: dict[str, str] = {
+    "开心": "开心",
+    "高兴": "开心",
+    "快乐": "快乐",
+    "喜悦": "开心",
+    "兴奋": "开心",
+    "激动": "庆祝",
+    "喜欢": "比心",
+    "爱": "比心",
+    "感谢": "比心",
+    "谢谢": "比心",
+    "谢谢啦": "比心",
+    "爱你": "比爱心",
+    "爱心": "比爱心",
+    "加油": "打call",
+    "鼓励": "打call",
+    "支持": "打call",
+    "点赞": "超级赞",
+    "厉害": "超级赞",
+    "牛": "超级赞",
+    "棒": "真棒",
+    "太棒了": "真棒",
+    "优秀": "超级赞",
+    "难过": "流泪",
+    "伤心": "流泪",
+    "委屈": "流泪",
+    "想哭": "流泪",
+    "痛苦": "呜呜呜",
+    "崩溃": "呜呜呜",
+    "愤怒": "生气",
+    "气死了": "气呼呼",
+    "不爽": "生气",
+    "惊讶": "惊吓",
+    "震惊": "惊吓",
+    "吃惊": "惊吓",
+    "害怕": "惊吓",
+    "羞涩": "害羞",
+    "不好意思": "害羞",
+    "睡觉": "晚安",
+    "困": "晚安",
+    "累了": "睡",
+    "低落": "emo",
+    "郁闷": "emo",
+    "丧": "emo",
+    "尴尬": "无语",
+    "汗": "无语",
+    "期待": "崇拜",
+    "佩服": "崇拜",
+    "抱抱": "贴贴",
+    "亲近": "贴贴",
+    "提醒": "敲敲",
+    "花": "送你花花",
+    "玫瑰": "送你花花",
+    "么么": "亲亲",
+    "亲": "亲亲",
+    "糖": "吃糖",
+    "零食": "吃糖",
+    "好的": "超级ok",
+    "没问题": "超级ok",
+    "思考": "仔细分析",
+    "分析": "仔细分析",
+    "疑惑": "仔细分析",
+    "恭喜": "庆祝",
+    "祝贺": "祝贺",
+    "恭喜恭喜": "庆祝",
+    "吃饭": "干饭",
+    "开学": "开学大吉",
+    "比心": "比心",
+    "庆祝": "庆祝",
+    "打call": "打call",
+    "流泪": "流泪",
+    "生气": "生气",
+    "惊吓": "惊吓",
+    "害羞": "害羞",
+    "崇拜": "崇拜",
+    "贴贴": "贴贴",
+    "敲敲": "敲敲",
+    "晚安": "晚安",
+    "无语": "无语",
+    "emo": "emo",
+}
+
 
 def _clean_name(value: Any) -> str:
     return str(value or "").strip().lstrip("/#").strip()
@@ -181,6 +265,47 @@ def search_faces(
     scored.sort(key=lambda item: (item[0], item[1]))
     total = len(scored)
     return [item[2] for item in scored[: max(1, int(limit))]], total
+
+
+def match_emotion(
+    faces: list[dict[str, Any]], keyword: Any
+) -> dict[str, Any] | None:
+    """为 LLM 输出的情绪关键词匹配一个超级表情。
+
+    顺序：数字编号 → 精确名称/别名 → 搜索（名称/别名/编号/包）→
+    常见情绪同义词 → 包含同义词（如“非常开心”）。
+    """
+    query = normalize_keyword(keyword)
+    if not query:
+        return None
+    if query.isdigit():
+        face_id = int(query)
+        return next((face for face in faces if face["id"] == face_id), None)
+
+    exact = find_by_name(faces, query)
+    if exact:
+        return exact[0]
+
+    matches, _total = search_faces(faces, query, limit=3)
+    if matches:
+        return matches[0]
+
+    synonym = EMOTION_SYNONYMS.get(query)
+    if synonym:
+        target = find_by_name(faces, synonym) or search_faces(
+            faces, synonym, limit=1
+        )[0]
+        if target:
+            return target[0]
+
+    for word, target_name in EMOTION_SYNONYMS.items():
+        if word in query:
+            target = find_by_name(faces, target_name) or search_faces(
+                faces, target_name, limit=1
+            )[0]
+            if target:
+                return target[0]
+    return None
 
 
 def parse_page(value: Any, total_pages: int) -> int:
